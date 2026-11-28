@@ -36,7 +36,7 @@ except Exception as _pl_import_err:
 # ==================== 版本与在线更新 ====================
 # 每次发布新版本时：① 更新 APP_VERSION ② 同步更新仓库根目录 latest.json 的
 # version / changelog ③ 重新打包 exe 并上传（含 latest.json）
-APP_VERSION = "1.10.0"
+APP_VERSION = "1.10.1"
 
 # ==================== 保持唤醒（防止空闲自动锁屏 / 息屏 / 睡眠） ====================
 # 任务运行时调用 SetThreadExecutionState，告诉 Windows「用户仍在使用」，
@@ -9210,5 +9210,23 @@ class AutomationApp(tk.Tk):
 
 
 if __name__ == "__main__":
+    # ---------- 单实例保护（v1.10.1） ----------
+    # 用 Windows 命名互斥体防止多开：重复启动时弹原生提示并退出。
+    # 互斥体随进程退出自动释放，进程被杀也不会残留，不会出现"误判已在运行"。
+    try:
+        _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        _mutex_h = _k32.CreateMutexW(None, False, "MiaoXiangQiji_Home_SingleInstance_Mutex")
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS：已有实例在运行
+            ctypes.windll.user32.MessageBoxW(
+                None,
+                "喵想奇记已经在运行了！\n\n"
+                "请查看任务栏，不要重复打开。\n"
+                "如果任务栏找不到窗口，可在任务管理器里结束旧的「喵想奇记.exe」进程后再试。",
+                "喵想奇记",
+                0x40)  # MB_ICONINFORMATION
+            sys.exit(0)
+    except Exception:
+        pass  # 检测异常时放行，不影响正常启动
+
     app = AutomationApp()
     app.mainloop()
