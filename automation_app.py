@@ -6,6 +6,7 @@ import json
 import time
 import threading
 import ctypes
+from ctypes import wintypes
 import numpy as np
 import cv2
 from pynput import mouse, keyboard
@@ -35,7 +36,27 @@ except Exception as _pl_import_err:
 # ==================== 版本与在线更新 ====================
 # 每次发布新版本时：① 更新 APP_VERSION ② 同步更新仓库根目录 latest.json 的
 # version / changelog ③ 重新打包 exe 并上传（含 latest.json）
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.10.0"
+
+# ==================== 保持唤醒（防止空闲自动锁屏 / 息屏 / 睡眠） ====================
+# 任务运行时调用 SetThreadExecutionState，告诉 Windows「用户仍在使用」，
+# 从而阻止因空闲而自动锁屏 / 关屏 / 睡眠。注意：这无法穿透手动 Win+L 的
+# 真正锁屏（那是 Winlogon 安全桌面，任何普通程序都无法操作）。
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+ES_DISPLAY_REQUIRED = 0x00000002
+
+
+def _set_thread_execution_state(flags):
+    """调用 user32.SetThreadExecutionState，非 Windows 或缺函数时静默返回 None。"""
+    try:
+        fn = ctypes.windll.user32.SetThreadExecutionState
+        fn.argtypes = [wintypes.DWORD]
+        fn.restype = wintypes.DWORD
+        return fn(flags)
+    except Exception:
+        return None
+
 # 版本信息源：依次尝试。gh-proxy 国内加速镜像放首位（直连最快，海外也可达），
 # raw 直连次之（海外无代理环境用），GitHub API 兜底
 _RAW_INFO_URL = ("https://raw.githubusercontent.com/H-ZHOWEI/miaoxiangqiji-home/"
@@ -3295,6 +3316,10 @@ class TaskScheduler:
         
         def run():
             try:
+                try:
+                    self.app._signal_task_activity()
+                except Exception:
+                    pass
                 self.app.log_message(f"定时任务触发：{type_text} [{target}]")
                 
                 if task_type == "script":
@@ -3891,7 +3916,13 @@ class AutomationApp(tk.Tk):
             except Exception as e:
                 self.log_message("手机联动初始化失败：%s" % e)
                 self.phone_link = None
-    
+
+        # 保持唤醒（防空闲自动锁屏）：主线程每秒判决一次，任务运行时锁住唤醒状态
+        self.keep_awake_enabled = bool(self.app_settings.get("keep_awake_enabled", True))
+        self._keep_awake_active = False        # 当前是否已向系统申请保持唤醒
+        self._last_task_signal = 0.0           # 最近一次任务活动时间戳（补齐混合组间隙盲点）
+        self.after(1000, self._keep_awake_tick)
+
     def save_phone_link_settings(self):
         """供 PhoneLink 回调：把联动设置持久化到 app_settings.json。"""
         try:
@@ -4852,6 +4883,7 @@ class AutomationApp(tk.Tk):
     
     def process_screenshot_task(self, item):
         """执行单个截图任务（队列项）"""
+        self._signal_task_activity()
         group_name = item.get("group_name")
         task_index = item.get("task_index")
         if group_name is None or task_index is None:
@@ -5940,6 +5972,7 @@ class AutomationApp(tk.Tk):
         return super().destroy()
 
     def start_screenshot_click_mode(self):
+        self._signal_task_activity()
         self._save_current_group_loop()
         # 后台任务可能把引擎切到别的组，启动时以界面上看到的组为准
         ui_group = ""
@@ -6547,6 +6580,55 @@ class AutomationApp(tk.Tk):
             return bool(self.player.is_playing or self.screenshot_engine.running)
         except Exception:
             return False
+
+    # ---------- 保持唤醒（防空闲自动锁屏） ----------
+    def _signal_task_activity(self):
+        """任务有活动：打时间戳。tick 据此在混合组步骤间隙也保持唤醒。"""
+        try:
+            self._last_task_signal = time.time()
+        except Exception:
+            pass
+
+    def _apply_keep_awake(self, active):
+        """向 Windows 申请/释放保持唤醒，避免重复调用。"""
+        if self._keep_awake_active == bool(active):
+            return
+        try:
+            if active:
+                _set_thread_execution_state(
+                    ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+            else:
+                _set_thread_execution_state(ES_CONTINUOUS)
+            self._keep_awake_active = bool(active)
+            if active:
+                self.log_message("保持唤醒已开启：任务运行期间不会空闲息屏/睡眠/自动锁屏")
+            else:
+                self.log_message("保持唤醒已释放：系统恢复空闲锁屏设置")
+        except Exception:
+            pass
+
+    def _keep_awake_tick(self):
+        """主线程每秒判决：有任务在跑、或最近 90 秒内有任务活动，就保持唤醒。"""
+        try:
+            recent = (time.time() - self._last_task_signal) < 90
+            busy = recent or self._has_running_tasks()
+            self._apply_keep_awake(self.keep_awake_enabled and busy)
+        except Exception:
+            pass
+        finally:
+            try:
+                self.after(1000, self._keep_awake_tick)
+            except Exception:
+                pass
+
+    def set_keep_awake_enabled(self, enabled):
+        """保存「保持唤醒」开关；关闭时立即释放唤醒状态。"""
+        self.keep_awake_enabled = bool(enabled)
+        self.app_settings["keep_awake_enabled"] = self.keep_awake_enabled
+        save_app_settings(self.app_settings)
+        if not self.keep_awake_enabled:
+            self._apply_keep_awake(False)
+        self.log_message("保持唤醒已" + ("开启（任务运行时防自动锁屏）" if enabled else "关闭"))
 
     def _startup_update_housekeeping(self):
         """启动收尾：① 清理上次自动更新遗留的旧程序 ② 若刚完成更新则展示
@@ -7541,6 +7623,21 @@ class AutomationApp(tk.Tk):
         ttk.Button(jitter_frame, text="保存拟人化设置",
                    command=self._apply_jitter_from_ui).pack(anchor="w", pady=(8, 0))
 
+        # 保持唤醒（防空闲自动锁屏）
+        awake_frame = ttk.LabelFrame(dialog, text="保持唤醒（防止空闲自动锁屏）", padding=10)
+        awake_frame.pack(fill=tk.X, padx=12, pady=6)
+        awake_var = tk.BooleanVar(value=self.keep_awake_enabled)
+        ttk.Checkbutton(awake_frame, text="任务运行时保持电脑唤醒（默认开启）",
+                        variable=awake_var).pack(anchor="w")
+        ttk.Label(awake_frame,
+                  text="开启后：只要有任务在跑，电脑就不会因空闲而息屏/睡眠/自动锁屏，\n"
+                       "避免回来发现任务卡在锁屏界面。任务结束后自动恢复系统原设置。\n"
+                       "注意：手动按 Win+L 的真正锁屏无法绕过（系统安全限制）。",
+                  foreground="gray", justify=tk.LEFT).pack(anchor="w", pady=(6, 0))
+        ttk.Button(awake_frame, text="保存保持唤醒设置",
+                   command=lambda: self.set_keep_awake_enabled(awake_var.get())
+                   ).pack(anchor="w", pady=(8, 0))
+
         ttk.Button(dialog, text="关闭", command=dialog.destroy).pack(pady=12)
     def show_group_notice_dialog(self, group_name, notice):
         # 检测主窗口是否最小化
@@ -7975,6 +8072,7 @@ class AutomationApp(tk.Tk):
     
     def process_screenshot_group(self, item):
         """执行截图流程组（阻塞直到完成或停止）"""
+        self._signal_task_activity()
         group_name = item.get("name")
         if not group_name:
             self.log_message("截图组名称为空")
@@ -8229,6 +8327,7 @@ class AutomationApp(tk.Tk):
     
     def _execute_mixed_step(self, step, group_name, step_num, total_steps):
         """执行单个步骤，返回 (是否成功, 是否自动继续)"""
+        self._signal_task_activity()
         step_type = step.get("type")
         wait_seconds = step.get("wait_seconds", 0.0)
         auto_continue = step.get("auto_continue", True)
@@ -8348,7 +8447,8 @@ class AutomationApp(tk.Tk):
         if self.player.is_playing:
             self.log_message("当前已有脚本正在执行，请等待完成")
             return
-        
+        self._signal_task_activity()
+
         threading.Thread(target=self.process_next_script, daemon=True).start()
     
     def safe_stop_execution(self):
@@ -8526,6 +8626,7 @@ class AutomationApp(tk.Tk):
                 self.log_message(f"删除脚本：{script_name}")
     
     def start_execution(self):
+        self._signal_task_activity()
         self.log_message(f"启动执行引擎 | 队列长度：{len(self.current_queue)}")
         self.status_label.config(text="执行中...")
         self.total_events = self.calculate_total_events()
@@ -9094,7 +9195,13 @@ class AutomationApp(tk.Tk):
         # 关闭所有线程
         if hasattr(self.player, '_thread') and self.player._thread.is_alive():
             self.player._thread.join(timeout=0.5)
-        
+
+        # 释放保持唤醒，恢复系统空闲设置
+        try:
+            self._apply_keep_awake(False)
+        except Exception:
+            pass
+
         # 销毁窗口
         self.destroy()
         
