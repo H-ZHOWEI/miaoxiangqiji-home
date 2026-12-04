@@ -1,7 +1,7 @@
 {
   "name": "喵想奇记（家用版）",
   "description": "Windows 桌面自动化工具：录制鼠标键盘、截图识别点击、脚本组与定时任务，内置版本更新。",
-  "version": "1.10.1",
+  "version": "1.10.2",
   "platforms": [
     "pc"
   ],
