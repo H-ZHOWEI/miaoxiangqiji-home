@@ -36,7 +36,7 @@ except Exception as _pl_import_err:
 # ==================== 版本与在线更新 ====================
 # 每次发布新版本时：① 更新 APP_VERSION ② 同步更新仓库根目录 latest.json 的
 # version / changelog ③ 重新打包 exe 并上传（含 latest.json）
-APP_VERSION = "1.10.1"
+APP_VERSION = "1.10.2"
 
 # ==================== 保持唤醒（防止空闲自动锁屏 / 息屏 / 睡眠） ====================
 # 任务运行时调用 SetThreadExecutionState，告诉 Windows「用户仍在使用」，
@@ -1233,6 +1233,12 @@ class ScreenshotClickEngine:
         # 绝对兜底：即使把单步超时设成 0（关闭），或分支节点因反复命中不断重置计时，
         # 单个节点最多也只跑 10 分钟，绝不会永远占着 running 状态。
         self.hard_step_timeout_seconds = 600.0
+        # v1.10.2：抓屏异常日志折叠 + 连续失败快速停止。
+        # 旧版每次抓屏失败都写一条红字，而失败后每 0.2 秒重试一次，几秒就刷屏几百条。
+        self._grab_error_last_log = 0.0     # 上次输出抓屏异常的时间
+        self._grab_error_hidden = 0        # 自上次输出后折叠掉的异常次数
+        self._grab_fail_streak = 0         # 连续抓屏失败次数（成功抓屏即清零）
+        self.grab_fail_limit = 15          # 连续 15 次失败（约 3 秒）自动停止，给明确中文原因
         # 整组循环次数：一次启动里把任务列表从头到尾跑几遍
         self.run_times = 1
         self._loop_base = 0
@@ -2411,6 +2417,7 @@ class ScreenshotClickEngine:
             if template is None:
                 return None
             screenshot = ImageGrab.grab(all_screens=True)
+            self._grab_recovered()   # 抓屏成功：清连续失败计数，补一条折叠提示
             screen = cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
             th, tw = template.shape[:2]
             sh, sw = screen.shape[:2]
@@ -2423,9 +2430,49 @@ class ScreenshotClickEngine:
                 return int(origin[0]) + max_loc[0], int(origin[1]) + max_loc[1], tw, th, max_val
             return None
         except Exception as e:
-            self.app.log_message(f"截图识别异常：{str(e)}")
+            self._handle_grab_error(f"截图识别异常：{str(e)}")
             return None
-    
+
+    def _grab_recovered(self):
+        """抓屏成功：重置连续失败计数；若之前折叠过日志，补一条恢复提示。"""
+        try:
+            if self._grab_error_hidden > 0:
+                self.app.log_message(f"截图已恢复（期间 {self._grab_error_hidden} 次抓屏失败已折叠显示）")
+            self._grab_fail_streak = 0
+            self._grab_error_hidden = 0
+            self._grab_error_last_log = 0.0
+        except Exception:
+            pass
+
+    def _handle_grab_error(self, detail):
+        """抓屏异常：同类报错 10 秒内只显示一条并折叠其余；连续失败达上限则快速停止。"""
+        try:
+            now = time.time()
+            self._grab_error_hidden += 1
+            if now - self._grab_error_last_log >= 10.0:
+                hidden = max(0, self._grab_error_hidden - 1)
+                suffix = f"（另有 {hidden} 次相同异常已折叠）" if hidden > 0 else ""
+                self.app.log_message(detail + suffix)
+                self._grab_error_hidden = 0
+                self._grab_error_last_log = now
+
+            # 只对「抓屏失败」快速停止；其它异常（读图/模板问题）仍交给原有超时保护
+            low = str(detail).lower()
+            if "screen grab failed" not in low and "grab" not in low:
+                return
+            self._grab_fail_streak += 1
+            if self._grab_fail_streak < self.grab_fail_limit:
+                return
+            reason = f"截图失败：连续 {self._grab_fail_streak} 次无法抓取屏幕，已自动停止当前任务。"
+            advice = (reason + " 常见原因：屏幕锁定/息屏、全屏程序独占、远程会话断开，"
+                      "或目标程序以管理员身份运行。请恢复桌面后重新运行。")
+            self.stop_reason = reason
+            self.running = False
+            self.app.log_message(advice)
+            self.app.after(0, lambda: self.app.update_screenshot_mode_status(reason))
+        except Exception:
+            pass
+
     def _all_image_paths(self, tasks):
         paths = []
         for task in tasks:
