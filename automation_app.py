@@ -36,7 +36,7 @@ except Exception as _pl_import_err:
 # ==================== 版本与在线更新 ====================
 # 每次发布新版本时：① 更新 APP_VERSION ② 同步更新仓库根目录 latest.json 的
 # version / changelog ③ 重新打包 exe 并上传（含 latest.json）
-APP_VERSION = "1.10.2"
+APP_VERSION = "1.10.3"
 
 # ==================== 保持唤醒（防止空闲自动锁屏 / 息屏 / 睡眠） ====================
 # 任务运行时调用 SetThreadExecutionState，告诉 Windows「用户仍在使用」，
@@ -5070,8 +5070,21 @@ class AutomationApp(tk.Tk):
         max_w, max_h = 600, 260
         scale = min(max_w / original.width, max_h / original.height, 1.0)
         preview_size = (max(1, int(original.width * scale)), max(1, int(original.height * scale)))
-        preview = original.resize(preview_size, Image.Resampling.LANCZOS)
-        preview_photo = ImageTk.PhotoImage(preview)
+        # v1.10.3：预览图生成加降级保护。旧版任一步失败都会让整个窗口构建
+        # 中断，表现为「只有边框、内容全空」的窗口。改为逐级回退，保证窗口
+        # 一定能完整构建，最坏情况下用纯色占位图代替预览。
+        try:
+            preview = original.resize(preview_size, Image.Resampling.LANCZOS)
+        except Exception:
+            try:
+                preview = original.resize(preview_size)
+            except Exception:
+                preview = Image.new("RGB", preview_size, (238, 238, 238))
+        try:
+            preview_photo = ImageTk.PhotoImage(preview)
+        except Exception:
+            preview_photo = ImageTk.PhotoImage(
+                Image.new("RGB", preview_size, (238, 238, 238)))
         
         preview_margin = 90
         image_origin_x = preview_margin
@@ -5332,6 +5345,11 @@ class AutomationApp(tk.Tk):
         
         ttk.Button(btns, text="保存设置", command=confirm).pack(side=tk.LEFT, padx=10, pady=4)
         ttk.Button(btns, text="取消", command=dialog.destroy).pack(side=tk.LEFT, padx=5, pady=4)
+        # v1.10.3：grab_set 后强制刷新一次布局，避免部分环境窗口内容渲染滞后显示空白
+        try:
+            dialog.update_idletasks()
+        except Exception:
+            pass
     
     def refresh_screenshot_group_controls(self):
         """任何改变「当前组」的操作后，下拉框和本组循环数值必须一起刷新。"""
@@ -5734,8 +5752,19 @@ class AutomationApp(tk.Tk):
         max_w, max_h = 580, 320
         scale = min(max_w / original.width, max_h / original.height, 1.0)
         preview_size = (max(1, int(original.width * scale)), max(1, int(original.height * scale)))
-        preview = original.resize(preview_size, Image.Resampling.LANCZOS)
-        preview_photo = ImageTk.PhotoImage(preview)
+        # v1.10.3：预览图降级保护，避免图片异常导致整个窗口构建中断变空白
+        try:
+            preview = original.resize(preview_size, Image.Resampling.LANCZOS)
+        except Exception:
+            try:
+                preview = original.resize(preview_size)
+            except Exception:
+                preview = Image.new("RGB", preview_size, (238, 238, 238))
+        try:
+            preview_photo = ImageTk.PhotoImage(preview)
+        except Exception:
+            preview_photo = ImageTk.PhotoImage(
+                Image.new("RGB", preview_size, (238, 238, 238)))
         
         margin = 80
         canvas_w = preview_size[0] + margin * 2
@@ -5890,7 +5919,22 @@ class AutomationApp(tk.Tk):
         """双击列表项编辑截图任务"""
         selected = self.screenshot_task_list.curselection()
         if selected:
-            self.edit_screenshot_task()
+            # v1.10.3：窗口构建中途若抛异常，Tk 默认会静默吞掉，表现为
+            # 「弹了个只有边框的空白窗口」。这里捕获并弹中文错误，便于定位。
+            try:
+                self.edit_screenshot_task()
+            except Exception as e:
+                import traceback
+                detail = traceback.format_exc()
+                try:
+                    self.log_message(f"打开截图编辑窗口失败：{e}")
+                except Exception:
+                    pass
+                messagebox.showerror(
+                    "编辑窗口打开失败",
+                    f"打开截图编辑窗口时出错：{e}\n\n"
+                    f"详细信息（可复制反馈）：\n{detail[-1200:]}",
+                    parent=self)
     
     def remove_screenshot_task(self):
         selected = self.screenshot_task_list.curselection()
