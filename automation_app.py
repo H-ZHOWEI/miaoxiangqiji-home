@@ -36,7 +36,7 @@ except Exception as _pl_import_err:
 # ==================== 版本与在线更新 ====================
 # 每次发布新版本时：① 更新 APP_VERSION ② 同步更新仓库根目录 latest.json 的
 # version / changelog ③ 重新打包 exe 并上传（含 latest.json）
-APP_VERSION = "1.10.3"
+APP_VERSION = "1.10.4"
 
 # ==================== 保持唤醒（防止空闲自动锁屏 / 息屏 / 睡眠） ====================
 # 任务运行时调用 SetThreadExecutionState，告诉 Windows「用户仍在使用」，
@@ -4953,6 +4953,45 @@ class AutomationApp(tk.Tk):
         self.current_script_index += 1
         self.continue_or_finish()
     
+    def _build_preview_photo(self, original, preview_size, master):
+        """v1.10.4：生成截图预览对应的 ImageTk.PhotoImage，绝不让异常冒泡。
+
+        打包（PyInstaller onefile）环境里 ImageTk.PhotoImage 可能因 Tk 版本/资源
+        差异抛异常；v1.10.3 只保护了第一次调用，降级分支里的第二次调用一旦失败
+        就会中断整个窗口构建，表现为「只有边框、内容全空」。这里把 resize 与
+        PhotoImage 的每一步都逐级回退，最差返回 None，由调用方退化为文字提示，
+        保证窗口一定能完整构建。显式传 master 也能修复未绑定默认 root 导致的
+        TclError（打包环境下 PhotoImage 失败的常见根因）。
+        """
+        # 1) 缩放：逐级回退，任何一步成功即用
+        preview = None
+        for make in (
+            lambda: original.resize(preview_size, Image.Resampling.LANCZOS),
+            lambda: original.resize(preview_size),
+            lambda: Image.new("RGB", preview_size, (238, 238, 238)),
+        ):
+            try:
+                candidate = make()
+                if candidate is not None:
+                    preview = candidate
+                    break
+            except Exception:
+                continue
+        if preview is None:
+            return None
+
+        # 2) PhotoImage：显式绑定 master，先原图后纯色占位，全部失败返回 None
+        for img in (preview, Image.new("RGB", preview_size, (238, 238, 238))):
+            for use_master in (True, False):
+                try:
+                    photo = (ImageTk.PhotoImage(img, master=master) if use_master
+                             else ImageTk.PhotoImage(img))
+                    if photo is not None:
+                        return photo
+                except Exception:
+                    continue
+        return None
+
     def add_screenshot_task(self):
         file_path = filedialog.askopenfilename(
             title="选择用户截图",
@@ -5070,22 +5109,10 @@ class AutomationApp(tk.Tk):
         max_w, max_h = 600, 260
         scale = min(max_w / original.width, max_h / original.height, 1.0)
         preview_size = (max(1, int(original.width * scale)), max(1, int(original.height * scale)))
-        # v1.10.3：预览图生成加降级保护。旧版任一步失败都会让整个窗口构建
-        # 中断，表现为「只有边框、内容全空」的窗口。改为逐级回退，保证窗口
-        # 一定能完整构建，最坏情况下用纯色占位图代替预览。
-        try:
-            preview = original.resize(preview_size, Image.Resampling.LANCZOS)
-        except Exception:
-            try:
-                preview = original.resize(preview_size)
-            except Exception:
-                preview = Image.new("RGB", preview_size, (238, 238, 238))
-        try:
-            preview_photo = ImageTk.PhotoImage(preview)
-        except Exception:
-            preview_photo = ImageTk.PhotoImage(
-                Image.new("RGB", preview_size, (238, 238, 238)))
-        
+        # v1.10.4：改用统一降级方法，任何一步失败都不会中断窗口构建。
+        # 最差预览图为 None，canvas 里画文字提示，后面控件照常显示。
+        preview_photo = self._build_preview_photo(original, preview_size, dialog)
+
         preview_margin = 90
         image_origin_x = preview_margin
         image_origin_y = preview_margin
@@ -5105,8 +5132,15 @@ class AutomationApp(tk.Tk):
             image_origin_x + preview_size[0] + 1, image_origin_y + preview_size[1] + 1,
             outline="#666", width=1
         )
-        canvas.create_image(image_origin_x, image_origin_y, anchor=tk.NW, image=preview_photo)
-        canvas.image = preview_photo
+        if preview_photo is not None:
+            canvas.create_image(image_origin_x, image_origin_y, anchor=tk.NW, image=preview_photo)
+            canvas.image = preview_photo  # 保持引用，防止被 GC 回收导致图像消失
+        else:
+            canvas.create_text(
+                canvas_width // 2, canvas_height // 2,
+                text="预览图加载失败，但窗口功能仍可正常使用。\n请在下方「X / Y 微调」中直接输入坐标。",
+                fill="#666", justify=tk.CENTER
+            )
         
         default_x = original.width // 2
         default_y = original.height // 2
@@ -5752,27 +5786,23 @@ class AutomationApp(tk.Tk):
         max_w, max_h = 580, 320
         scale = min(max_w / original.width, max_h / original.height, 1.0)
         preview_size = (max(1, int(original.width * scale)), max(1, int(original.height * scale)))
-        # v1.10.3：预览图降级保护，避免图片异常导致整个窗口构建中断变空白
-        try:
-            preview = original.resize(preview_size, Image.Resampling.LANCZOS)
-        except Exception:
-            try:
-                preview = original.resize(preview_size)
-            except Exception:
-                preview = Image.new("RGB", preview_size, (238, 238, 238))
-        try:
-            preview_photo = ImageTk.PhotoImage(preview)
-        except Exception:
-            preview_photo = ImageTk.PhotoImage(
-                Image.new("RGB", preview_size, (238, 238, 238)))
-        
+        # v1.10.4：改用统一降级方法，任何一步失败都不会中断窗口构建
+        preview_photo = self._build_preview_photo(original, preview_size, dialog)
+
         margin = 80
         canvas_w = preview_size[0] + margin * 2
         canvas_h = preview_size[1] + margin * 2
         canvas = tk.Canvas(preview_frame, width=canvas_w, height=canvas_h, bg="#eeeeee")
         canvas.pack(expand=True)
-        canvas.create_image(margin, margin, anchor=tk.NW, image=preview_photo)
-        canvas.image = preview_photo
+        if preview_photo is not None:
+            canvas.create_image(margin, margin, anchor=tk.NW, image=preview_photo)
+            canvas.image = preview_photo  # 保持引用
+        else:
+            canvas.create_text(
+                canvas_w // 2, canvas_h // 2,
+                text="预览图加载失败，但窗口功能仍可正常使用。\n请在下方微调输入坐标。",
+                fill="#666", justify=tk.CENTER
+            )
         
         # 变量
         default_x = original.width // 2
