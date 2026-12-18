@@ -36,7 +36,7 @@ except Exception as _pl_import_err:
 # ==================== 版本与在线更新 ====================
 # 每次发布新版本时：① 更新 APP_VERSION ② 同步更新仓库根目录 latest.json 的
 # version / changelog ③ 重新打包 exe 并上传（含 latest.json）
-APP_VERSION = "1.10.5"
+APP_VERSION = "1.10.6"
 
 # ==================== 保持唤醒（防止空闲自动锁屏 / 息屏 / 睡眠） ====================
 # 任务运行时调用 SetThreadExecutionState，告诉 Windows「用户仍在使用」，
@@ -1470,26 +1470,35 @@ class ScreenshotClickEngine:
     def add_task(self, image_path, anchor_x=None, anchor_y=None, offset_x=0, offset_y=0,
                  threshold=0.75, action="左键单击", wait_seconds=0.0, repeat_count=1,
                  key_combo="", key_text="", key_enter_after=False, scroll_notches=5,
-                 stop_after_hits=0, adaptive_scroll=False, verify_click=False):
+                 stop_after_hits=0, adaptive_scroll=False, verify_click=False, insert_at=None):
         target, display_name = self._copy_image(image_path)
+        node = {
+            "type":         "normal", "image_path": target, "display_name": display_name,
+            "anchor_x":     None if anchor_x is None else int(anchor_x),
+            "anchor_y":     None if anchor_y is None else int(anchor_y),
+            "offset_x":     int(offset_x), "offset_y": int(offset_y),
+            "threshold":    max(0.01, min(1.0, float(threshold))),
+            "action":       action, "wait_seconds": max(0.0, float(wait_seconds)),
+            "repeat_count": max(1, int(repeat_count)),
+            "key_combo":    str(key_combo or ""),
+            "key_text":     str(key_text or ""),
+            "key_enter_after": bool(key_enter_after),
+            "scroll_notches": max(1, int(scroll_notches)),
+            "stop_after_hits": max(0, int(stop_after_hits)),
+            "adaptive_scroll": bool(adaptive_scroll),
+            "verify_click": bool(verify_click)
+        }
         with self.lock:
-            self.tasks.append({
-                "type":         "normal", "image_path": target, "display_name": display_name,
-                "anchor_x":     None if anchor_x is None else int(anchor_x),
-                "anchor_y":     None if anchor_y is None else int(anchor_y),
-                "offset_x":     int(offset_x), "offset_y": int(offset_y),
-                "threshold":    max(0.01, min(1.0, float(threshold))),
-                "action":       action, "wait_seconds": max(0.0, float(wait_seconds)),
-                "repeat_count": max(1, int(repeat_count)),
-                "key_combo":    str(key_combo or ""),
-                "key_text":     str(key_text or ""),
-                "key_enter_after": bool(key_enter_after),
-                "scroll_notches": max(1, int(scroll_notches)),
-                "stop_after_hits": max(0, int(stop_after_hits)),
-                "adaptive_scroll": bool(adaptive_scroll),
-                "verify_click": bool(verify_click)
-            })
+            # v1.10.6：新增时若指定了 insert_at，就插到该位置（即选中项的下一项），
+            # 否则保持原来的追加到末尾。返回实际插入下标，供界面选中新项。
+            if insert_at is None or insert_at < 0 or insert_at >= len(self.tasks):
+                self.tasks.append(node)
+                inserted_index = len(self.tasks) - 1
+            else:
+                self.tasks.insert(insert_at, node)
+                inserted_index = insert_at
             self.save_tasks()
+        return inserted_index
 
     def add_branch_task(self, image_paths, threshold=0.75, action="左键单击", wait_seconds=0.0):
         """旧版兼容：使用中心点，无超时（无限等待）"""
@@ -5057,13 +5066,22 @@ class AutomationApp(tk.Tk):
         return None
 
     def add_screenshot_task(self):
+        # v1.10.6：若当前列表有选中的任务，新增项默认插到它的下一项，
+        # 而不是一律追加到末尾；没有选中项时仍追加到末尾。
+        insert_at = None
+        try:
+            selected = self.screenshot_task_list.curselection()
+            if selected:
+                insert_at = int(selected[0]) + 1
+        except Exception:
+            insert_at = None
         file_path = filedialog.askopenfilename(
             title="选择用户截图",
             filetypes=[("图片文件", "*.png;*.jpg;*.jpeg;*.bmp")]
         )
         if not file_path:
             return
-        self.open_screenshot_task_editor(file_path=file_path)
+        self.open_screenshot_task_editor(file_path=file_path, insert_at=insert_at)
     
     def edit_screenshot_task(self):
         selected = self.screenshot_task_list.curselection()
@@ -5129,7 +5147,7 @@ class AutomationApp(tk.Tk):
         except Exception as e:
             messagebox.showerror("更换失败", str(e), parent=self)
     
-    def open_screenshot_task_editor(self, file_path, task_index=None, task=None):
+    def open_screenshot_task_editor(self, file_path, task_index=None, task=None, insert_at=None):
         try:
             original = Image.open(file_path).convert("RGB")
         except Exception as e:
@@ -5406,7 +5424,7 @@ class AutomationApp(tk.Tk):
                 if len(key_text) > 300:
                     raise ValueError("输入文本过长（最多 300 字）")
                 if task_index is None:
-                    self.screenshot_engine.add_task(
+                    new_index = self.screenshot_engine.add_task(
                         image_path=file_path,
                         anchor_x=anchor_x_var.get(),
                         anchor_y=anchor_y_var.get(),
@@ -5422,7 +5440,8 @@ class AutomationApp(tk.Tk):
                         scroll_notches=int(scroll_notches_var.get()),
                         stop_after_hits=int(stop_after_hits_var.get()),
                         adaptive_scroll=bool(adaptive_scroll_var.get()),
-                        verify_click=bool(verify_click_var.get())
+                        verify_click=bool(verify_click_var.get()),
+                        insert_at=insert_at
                     )
                     self.log_message(f"已添加截图任务：{os.path.basename(file_path)} / {action}")
                 else:
@@ -5446,8 +5465,13 @@ class AutomationApp(tk.Tk):
                     )
                     self.log_message(f"已更新截图任务：{task.get('display_name', os.path.basename(file_path))}")
                 self.refresh_screenshot_task_list()
-                if task_index is not None:
-                    self.screenshot_task_list.selection_set(task_index)
+                # v1.10.6：新增时选中刚插入的位置（含插到选中项下方的情况）；
+                # 编辑时仍选中被编辑项。并滚动到可见，方便连续在中间插入。
+                final_index = new_index if task_index is None else task_index
+                if final_index is not None and final_index < self.screenshot_task_list.size():
+                    self.screenshot_task_list.selection_clear(0, tk.END)
+                    self.screenshot_task_list.selection_set(final_index)
+                    self.screenshot_task_list.see(final_index)
                 dialog.destroy()
             except Exception as e:
                 messagebox.showerror("设置错误", str(e), parent=dialog)
@@ -5981,7 +6005,7 @@ class AutomationApp(tk.Tk):
                 action_text = self._describe_action(branches[0] if branches else {})
                 self.screenshot_task_list.insert(
                     tk.END,
-                    f"{i + 1}. 【条件分支】命中任一即操作（{action_text}）并进入下一步：{names}（{timeout_text}{target_text}{repeat_text}{verify_text}）"
+                    f"【条件分支】命中任一即操作（{action_text}）并进入下一步：{names}（{timeout_text}{target_text}{repeat_text}{verify_text}）"
                 )
                 continue
             name = task.get("display_name") or os.path.basename(task["image_path"])
@@ -6001,7 +6025,7 @@ class AutomationApp(tk.Tk):
             verify_text = " | 点击后校验" if task.get("verify_click") else ""
             self.screenshot_task_list.insert(
                 tk.END,
-                f"{i + 1}. {name} | {action_text}×{repeat_count}（每次重新识别） | 等待 {wait_seconds:g}s | "
+                f"{name} | {action_text}×{repeat_count}（每次重新识别） | 等待 {wait_seconds:g}s | "
                 f"基准 {point_text} → 最终 {final_text} | 阈值 {threshold:.2f}{target_text}{adaptive_text}{verify_text}"
             )
     
