@@ -36,7 +36,7 @@ except Exception as _pl_import_err:
 # ==================== 版本与在线更新 ====================
 # 每次发布新版本时：① 更新 APP_VERSION ② 同步更新仓库根目录 latest.json 的
 # version / changelog ③ 重新打包 exe 并上传（含 latest.json）
-APP_VERSION = "1.10.4"
+APP_VERSION = "1.10.5"
 
 # ==================== 保持唤醒（防止空闲自动锁屏 / 息屏 / 睡眠） ====================
 # 任务运行时调用 SetThreadExecutionState，告诉 Windows「用户仍在使用」，
@@ -4953,6 +4953,70 @@ class AutomationApp(tk.Tk):
         self.current_script_index += 1
         self.continue_or_finish()
     
+    def _bind_wheel_tree(self, widget, handler):
+        """给容器及其所有后代绑定鼠标滚轮处理，销毁中的控件自动跳过。"""
+        try:
+            widget.bind("<MouseWheel>", handler)
+        except Exception:
+            return
+        try:
+            children = widget.winfo_children()
+        except Exception:
+            return
+        for ch in children:
+            self._bind_wheel_tree(ch, handler)
+
+    def _make_scrollable_frame(self, parent):
+        """创建一个纵向可滚动容器，滚动条仅在内容超出可视高度时才出现。
+        返回 (outer, inner)：把内容控件 pack 到 inner 里即可。
+        outer._scroll_refresh() 可在窗口尺寸变化后手动刷新滚动条显隐。"""
+        outer = ttk.Frame(parent)
+        canvas = tk.Canvas(outer, highlightthickness=0, bd=0)
+        vbar = ttk.Scrollbar(outer, orient=tk.VERTICAL, command=canvas.yview)
+        inner = ttk.Frame(canvas)
+        inner_win = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+        def refresh(event=None):
+            try:
+                canvas.itemconfigure(inner_win, width=canvas.winfo_width())
+            except Exception:
+                pass
+            try:
+                bbox = canvas.bbox("all")
+                if not bbox:
+                    return
+                canvas.configure(scrollregion=bbox)
+                content_h = bbox[3] - bbox[1]
+                view_h = canvas.winfo_height()
+                if content_h > view_h + 2:
+                    if not vbar.winfo_ismapped():
+                        vbar.pack(side=tk.RIGHT, fill=tk.Y)
+                else:
+                    if vbar.winfo_ismapped():
+                        vbar.pack_forget()
+            except Exception:
+                pass
+
+        inner.bind("<Configure>", refresh)
+        canvas.bind("<Configure>", refresh)
+
+        def on_wheel(event):
+            if vbar.winfo_ismapped():
+                try:
+                    canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+                except Exception:
+                    pass
+
+        # 延迟绑定整棵控件树，确保子控件创建完成后滚轮也能滚动
+        try:
+            parent.after(120, lambda: self._bind_wheel_tree(inner, on_wheel))
+        except Exception:
+            pass
+        canvas.bind("<MouseWheel>", on_wheel)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        outer._scroll_refresh = refresh
+        return outer, inner
+
     def _build_preview_photo(self, original, preview_size, master):
         """v1.10.4：生成截图预览对应的 ImageTk.PhotoImage，绝不让异常冒泡。
 
@@ -5074,39 +5138,51 @@ class AutomationApp(tk.Tk):
         
         dialog = tk.Toplevel(self)
         dialog.title("编辑截图操作" if task_index is not None else "添加截图操作")
-        # 窗口高度按屏幕可用高度自适应，避免按钮被挤到屏幕外
+        # v1.10.5：左右分区布局——左侧截图选点，右侧设置区（内容过多时按需滚动）
         try:
             screen_h = dialog.winfo_screenheight()
             screen_w = dialog.winfo_screenwidth()
         except Exception:
             screen_h, screen_w = 1080, 1920
-        win_w = min(940, max(760, screen_w - 80))
-        win_h = min(980, max(700, screen_h - 120))
+        win_w = min(1200, max(940, int(screen_w * 0.82)))
+        win_h = min(920, max(680, int(screen_h * 0.82)))
         dialog.geometry(f"{win_w}x{win_h}")
         _center_window(dialog, self)
-        dialog.minsize(min(720, win_w), min(620, win_h))
+        dialog.minsize(min(860, win_w), min(560, win_h))
         dialog.transient(self)
         dialog.grab_set()
-        
+
         try:
             self._set_window_icon(dialog)
         except Exception:
             pass
-        
-        # 底部按钮区先占位，窗口变小时也不会被内容挤掉
-        btns = ttk.Frame(dialog)
-        btns.pack(side=tk.BOTTOM, fill=tk.X, pady=8)
-        
+
+        # 顶部：说明文字（简短即可，细节在右侧各区里）
         ttk.Label(
             dialog,
-            text="请点击截图预览选择基准点。红色十字为基准点，蓝色十字为加入 X/Y 偏移后的最终实际操作点；最终点可位于截图周边。",
-            wraplength=760
-        ).pack(pady=(10, 5))
+            text="左侧截图选基准点：红色十字为基准点，蓝色十字为加入 X/Y 偏移后的最终操作点（可位于截图周边）。",
+            wraplength=win_w - 40
+        ).pack(pady=(8, 4))
+
+        # 中间主体：左右分区
+        body = ttk.Frame(dialog)
+        body.pack(fill=tk.BOTH, expand=True, padx=8, pady=2)
+
+        left_pane = ttk.Frame(body)
+        left_pane.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 4))
+
+        # 右侧设置区放进可滚动容器（滚动条仅在内容超出时显示）
+        right_outer, right_inner = self._make_scrollable_frame(body)
+        right_outer.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=(4, 0))
+
+        # 底部按钮区最后占位，始终可见
+        btns = ttk.Frame(dialog)
+        btns.pack(side=tk.BOTTOM, fill=tk.X, pady=8)
+
+        preview_frame = ttk.LabelFrame(left_pane, text="截图内选点", padding=8)
+        preview_frame.pack(fill=tk.BOTH, expand=True)
         
-        preview_frame = ttk.LabelFrame(dialog, text="截图内选点", padding=8)
-        preview_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
-        
-        max_w, max_h = 600, 260
+        max_w, max_h = 560, 520
         scale = min(max_w / original.width, max_h / original.height, 1.0)
         preview_size = (max(1, int(original.width * scale)), max(1, int(original.height * scale)))
         # v1.10.4：改用统一降级方法，任何一步失败都不会中断窗口构建。
@@ -5197,8 +5273,8 @@ class AutomationApp(tk.Tk):
         redraw_marker()
         ttk.Label(preview_frame, textvariable=point_status_var).pack(pady=(5, 0))
         
-        settings = ttk.LabelFrame(dialog, text="操作设置", padding=10)
-        settings.pack(fill=tk.X, padx=10, pady=5)
+        settings = ttk.LabelFrame(right_inner, text="操作设置", padding=8)
+        settings.pack(fill=tk.X, padx=2, pady=(2, 6))
         
         row1 = ttk.Frame(settings)
         row1.pack(fill=tk.X, pady=4)
@@ -5215,34 +5291,33 @@ class AutomationApp(tk.Tk):
         ttk.Label(row1, text="（鼠标操作或键盘操作）", foreground="gray").pack(side=tk.LEFT)
 
         row_scroll = ttk.Frame(settings)
-        row_scroll.pack(fill=tk.X, pady=4)
+        row_scroll.pack(fill=tk.X, pady=3)
         ttk.Label(row_scroll, text="滚动格数：", width=12).pack(side=tk.LEFT)
         scroll_notches_var = tk.IntVar(value=int((task or {}).get("scroll_notches", 5) or 5))
         ttk.Spinbox(row_scroll, from_=1, to=50, textvariable=scroll_notches_var,
-                    width=10).pack(side=tk.LEFT, padx=5)
+                    width=8).pack(side=tk.LEFT, padx=5)
+        ttk.Label(row_scroll, text="格（仅滚轮上/下滚时用，1 格≈3 行）",
+                  foreground="gray", wraplength=240, justify=tk.LEFT).pack(side=tk.LEFT)
         adaptive_scroll_var = tk.BooleanVar(value=bool((task or {}).get("adaptive_scroll", False)))
-        ttk.Checkbutton(row_scroll, text="未命中时自动加滚（每连续空滚一轮多滚 1 格，命中后恢复）",
-                        variable=adaptive_scroll_var).pack(side=tk.LEFT, padx=(10, 0))
-        ttk.Label(row_scroll, text="格（仅“滚轮上滚/下滚”时使用，1 格 ≈ 3 行文字，配合分支超时可做“滚动翻页”）",
-                  foreground="gray").pack(side=tk.LEFT)
+        ttk.Checkbutton(settings, text="未命中时自动加滚（空滚一轮多滚 1 格，命中后恢复）",
+                        variable=adaptive_scroll_var).pack(anchor=tk.W, pady=(2, 0))
 
         row_hits = ttk.Frame(settings)
-        row_hits.pack(fill=tk.X, pady=4)
+        row_hits.pack(fill=tk.X, pady=3)
         ttk.Label(row_hits, text="命中目标：", width=12).pack(side=tk.LEFT)
         stop_after_hits_var = tk.IntVar(value=int((task or {}).get("stop_after_hits", 0) or 0))
         ttk.Spinbox(row_hits, from_=0, to=9999, textvariable=stop_after_hits_var,
-                    width=10).pack(side=tk.LEFT, padx=5)
-        ttk.Label(row_hits, text="次后自动停止整个流程（0 = 不限制；适合点赞等“点够 N 个就停”的场景）",
-                  foreground="gray").pack(side=tk.LEFT)
+                    width=8).pack(side=tk.LEFT, padx=5)
+        ttk.Label(row_hits, text="次后停止流程（0=不限，适合点赞“点够 N 个就停”）",
+                  foreground="gray", wraplength=300, justify=tk.LEFT).pack(side=tk.LEFT)
 
         row_verify = ttk.Frame(settings)
-        row_verify.pack(fill=tk.X, pady=4)
+        row_verify.pack(fill=tk.X, pady=3)
         verify_click_var = tk.BooleanVar(value=bool((task or {}).get("verify_click", False)))
-        ttk.Checkbutton(row_verify, text="点击后校验（点击 1 秒后复查，目标未消失则本次不计次数、该位置不再重复点击）",
-                        variable=verify_click_var).pack(side=tk.LEFT)
-        ttk.Label(row_verify,
-                  text="适合目标可能被悬浮栏/弹窗遮挡的场景，防止空耗命中目标",
-                  foreground="gray").pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Checkbutton(row_verify, text="点击后校验（点 1 秒后复查，目标未消失则不计次、不再重复点）",
+                        variable=verify_click_var).pack(anchor=tk.W)
+        ttk.Label(row_verify, text="适合目标被悬浮栏/弹窗遮挡的场景，防止空耗命中目标",
+                  foreground="gray", wraplength=430, justify=tk.LEFT).pack(anchor=tk.W, pady=(2, 0))
 
         row2 = ttk.Frame(settings)
         row2.pack(fill=tk.X, pady=4)
@@ -5274,8 +5349,8 @@ class AutomationApp(tk.Tk):
         ttk.Label(row4, text="次").pack(side=tk.LEFT)
         
         # ---- 键盘操作设置 ----
-        kb_frame = ttk.LabelFrame(dialog, text="键盘操作（识别成功后回放的键盘动作）", padding=8)
-        kb_frame.pack(fill=tk.X, padx=10, pady=5)
+        kb_frame = ttk.LabelFrame(right_inner, text="键盘操作（识别成功后回放的键盘动作）", padding=8)
+        kb_frame.pack(fill=tk.X, padx=2, pady=(2, 6))
         
         key_combo_var = tk.StringVar(value=str((task or {}).get("key_combo", "enter") or ""))
         key_text_var = tk.StringVar(value=str((task or {}).get("key_text", "") or ""))
@@ -5294,8 +5369,8 @@ class AutomationApp(tk.Tk):
             ]
         )
         key_combo.pack(side=tk.LEFT, padx=5)
-        ttk.Label(kb_row1, text="用 + 连接组合键，多个动作用逗号分隔（如 tab, enter）",
-                  foreground="gray").pack(side=tk.LEFT, padx=5)
+        ttk.Label(kb_row1, text="用 + 连接组合键，逗号分隔多个动作（如 tab, enter）",
+                  foreground="gray", wraplength=200, justify=tk.LEFT).pack(side=tk.LEFT, padx=5)
         
         kb_row2 = ttk.Frame(kb_frame)
         kb_row2.pack(fill=tk.X, pady=3)
@@ -5306,7 +5381,7 @@ class AutomationApp(tk.Tk):
         ttk.Label(kb_frame,
                   text="操作选择“键盘按键”时回放按键组合（支持 enter、tab、esc、方向键、F1~F12、ctrl/alt/shift/win 组合）；"
                        "选择“输入文本”时输入上面的文字（支持中文，≤300 字）。",
-                  foreground="gray", wraplength=840, justify=tk.LEFT).pack(anchor=tk.W, pady=(2, 0))
+                  foreground="gray", wraplength=430, justify=tk.LEFT).pack(anchor=tk.W, pady=(2, 0))
         
         def confirm():
             try:
