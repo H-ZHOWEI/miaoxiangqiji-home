@@ -36,7 +36,7 @@ except Exception as _pl_import_err:
 # ==================== 版本与在线更新 ====================
 # 每次发布新版本时：① 更新 APP_VERSION ② 同步更新仓库根目录 latest.json 的
 # version / changelog ③ 重新打包 exe 并上传（含 latest.json）
-APP_VERSION = "1.10.7"
+APP_VERSION = "1.10.8"
 
 # ==================== 保持唤醒（防止空闲自动锁屏 / 息屏 / 睡眠） ====================
 # 任务运行时调用 SetThreadExecutionState，告诉 Windows「用户仍在使用」，
@@ -352,12 +352,21 @@ def _open_url(url, timeout=15, headers=None):
 
 def _fetch_latest_release_info(timeout=10):
     """读取最新版本信息 latest.json：{version, changelog, exe_url,
-    exe_url_win7}。多个源依次尝试（国内网络 raw 直连常不可达，走加速镜像）。"""
+    exe_url_win7}。多个源依次尝试（国内网络 raw 直连常不可达，走加速镜像）。
+
+    v1.10.8：每次请求附唯一时间戳参数并要求不缓存，绕过 GitHub raw
+    (max-age=300) / gh-proxy CDN 缓存，避免刚发版时误报「已是最新版本」。
+    """
     last_err = None
-    for url in UPDATE_INFO_URLS:
+    cache_buster = str(int(time.time() * 1000)) + str(random.randint(100, 999))
+    for base_url in UPDATE_INFO_URLS:
+        sep = "&" if "?" in base_url else "?"
+        url = f"{base_url}{sep}_t={cache_buster}"
         try:
             with _open_url(url, timeout=timeout,
-                           headers={"Accept": "application/vnd.github+json"}) as r:
+                           headers={"Accept": "application/vnd.github+json",
+                                    "Cache-Control": "no-cache, no-store",
+                                    "Pragma": "no-cache"}) as r:
                 data = r.read().decode("utf-8")
             info = json.loads(data)
             # GitHub API 返回 base64 包裹的文件内容
