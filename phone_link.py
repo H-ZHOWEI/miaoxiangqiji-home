@@ -24,6 +24,11 @@ import urllib.request
 import urllib.error
 import uuid
 
+# v1.10.7：暂时关闭整个手机/电脑联动（节省云服务资源点）。
+# True 时：不启动后台轮询线程，所有云端请求一律短路返回，不消耗任何资源点；
+# 配对码、设备列表、任务设置全部保留，日后恢复只需改回 False 并升版本发布。
+PHONE_LINK_DISABLED = True
+
 # 云端信箱 REST 数据面（WorkBuddy 云服务「喵想联动」应用）
 CLOUD_ENDPOINT = "https://wbapp-gp4ndbcf8opv7nyrqcfllg.app.workbuddy.host"
 REST_BASE = CLOUD_ENDPOINT + "/.cloud/database/rest/v1"
@@ -72,6 +77,8 @@ def _headers():
 
 def _req(method, path, body=None, timeout=15):
     """底层 HTTP 请求，返回 (ok, data)。"""
+    if PHONE_LINK_DISABLED:
+        return False, "手机/电脑联动已暂时关闭（省资源点模式），不发起云端请求"
     url = REST_BASE + path
     data = None
     if body is not None:
@@ -199,6 +206,8 @@ class PhoneLink:
     # ------------------------------------------------------------------ 配置
     @property
     def enabled(self):
+        if PHONE_LINK_DISABLED:
+            return False
         return bool(self.settings.get(SETTING_ENABLED, False))
 
     @property
@@ -224,6 +233,9 @@ class PhoneLink:
 
     # ------------------------------------------------------------------ 生命周期
     def start(self):
+        if PHONE_LINK_DISABLED:
+            self.app.log_message("手机联动：已暂时关闭（v1.10.7，节省云服务资源点，不启动云端轮询）")
+            return
         if self._thread and self._thread.is_alive():
             return
         self.refresh_mailbox()
@@ -238,6 +250,8 @@ class PhoneLink:
         self._stop_event.set()
 
     def set_enabled(self, on):
+        if PHONE_LINK_DISABLED:
+            return
         self.settings[SETTING_ENABLED] = bool(on)
         self.save_settings()
         if on:
@@ -620,6 +634,8 @@ class PhoneLink:
             pass
 
     def status_text(self):
+        if PHONE_LINK_DISABLED:
+            return "手机联动：已暂时关闭（省资源点模式）"
         if not self.enabled:
             return "手机联动：未启用"
         if not self.pair_code:

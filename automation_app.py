@@ -36,7 +36,7 @@ except Exception as _pl_import_err:
 # ==================== 版本与在线更新 ====================
 # 每次发布新版本时：① 更新 APP_VERSION ② 同步更新仓库根目录 latest.json 的
 # version / changelog ③ 重新打包 exe 并上传（含 latest.json）
-APP_VERSION = "1.10.6"
+APP_VERSION = "1.10.7"
 
 # ==================== 保持唤醒（防止空闲自动锁屏 / 息屏 / 睡眠） ====================
 # 任务运行时调用 SetThreadExecutionState，告诉 Windows「用户仍在使用」，
@@ -3964,8 +3964,9 @@ class AutomationApp(tk.Tk):
         if _phone_link is not None:
             try:
                 self.phone_link = _phone_link.PhoneLink(self, self.app_settings)
-                # 首次启用时若无配对码，自动生成一枚
-                if (self.app_settings.get(_phone_link.SETTING_ENABLED)
+                # 首次启用时若无配对码，自动生成一枚（联动暂时停用期间不处理）
+                if (not _phone_link.PHONE_LINK_DISABLED
+                        and self.app_settings.get(_phone_link.SETTING_ENABLED)
                         and not self.app_settings.get(_phone_link.SETTING_PAIR_CODE)):
                     self.app_settings[_phone_link.SETTING_PAIR_CODE] = _phone_link.new_pair_code()
                 self.phone_link.start()
@@ -3990,6 +3991,19 @@ class AutomationApp(tk.Tk):
         """弹出「手机联动 / 电脑联动」配置窗口：本机设置 + 设备（电脑↔电脑遥控）。"""
         if _phone_link is None or self.phone_link is None:
             messagebox.showerror("手机联动不可用", "联动模块未能加载，请检查安装。")
+            return
+        # v1.10.7：暂时关闭整个手机/电脑联动以节省云服务资源点。
+        # 入口给出明确说明，不再打开可配置的联动窗口，也不产生任何云端请求。
+        if _phone_link.PHONE_LINK_DISABLED:
+            messagebox.showinfo(
+                "手机联动已暂时关闭",
+                "为节省云服务资源点，v1.10.7 起暂时关闭整个手机/电脑联动功能：\n"
+                "· 手机/其他电脑无法再操控本机，也不再上报任务通知、心跳；\n"
+                "· 本机不启动云端轮询，不发起任何云端请求；\n"
+                "· 原有配对码、设备列表和任务设置均完整保留，日后恢复功能无需重新配置。\n\n"
+                "本机自动化任务、截图识别、定时任务等全部功能不受影响。",
+                parent=self
+            )
             return
         link = self.phone_link
         dlg = tk.Toplevel(self)
@@ -7450,7 +7464,8 @@ class AutomationApp(tk.Tk):
                    command=self.safe_toggle_recording).pack(side=tk.RIGHT, padx=2)
         ttk.Button(toolbar, text="停止录制", style='Warning.TButton',
                    command=self.safe_stop_recording).pack(side=tk.RIGHT, padx=2)
-        ttk.Button(toolbar, text="手机联动",
+        ttk.Button(toolbar, text="手机联动（已停用）" if _phone_link is not None
+                   and _phone_link.PHONE_LINK_DISABLED else "手机联动",
                    command=self.open_phone_link_dialog).pack(side=tk.RIGHT, padx=(12, 2))
         ttk.Button(toolbar, text="定时任务",
                    command=self.open_task_manager).pack(side=tk.RIGHT, padx=(2, 2))
